@@ -1,5 +1,14 @@
 # PHP with gRPC
 
+[![Docker](https://github.com/spiral/docker-php-grpc/actions/workflows/docker.yml/badge.svg?branch=ghcr)](https://github.com/spiral/docker-php-grpc/actions/workflows/docker.yml?query=branch%3Aghcr)
+[![License](https://img.shields.io/github/license/spiral/docker-php-grpc)](LICENSE)
+
+[![8.2](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fspiral%2Fdocker-php-grpc%2Fbadges%2F8.2.json)](https://github.com/orgs/spiral/packages/container/package/php-grpc)
+[![8.3](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fspiral%2Fdocker-php-grpc%2Fbadges%2F8.3.json)](https://github.com/orgs/spiral/packages/container/package/php-grpc)
+[![8.4](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fspiral%2Fdocker-php-grpc%2Fbadges%2F8.4.json)](https://github.com/orgs/spiral/packages/container/package/php-grpc)
+[![8.5](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fspiral%2Fdocker-php-grpc%2Fbadges%2F8.5.json)](https://github.com/orgs/spiral/packages/container/package/php-grpc)
+[![8.6](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fspiral%2Fdocker-php-grpc%2Fbadges%2F8.6.json)](https://github.com/orgs/spiral/packages/container/package/php-grpc)
+
 Images based on the official PHP CLI images with the `grpc` and `protobuf` extensions,
 built for `linux/amd64` and `linux/arm64`.
 
@@ -39,6 +48,10 @@ On PHP 8.6 the images use Xdebug 3.6 pre-releases until Xdebug 3.6 is published 
 - A new PHP minor is added by hand; the hourly job warns when an official image for it appears.
 - Renovate opens pull requests for new versions of grpc, protobuf, Xdebug,
   install-php-extensions and the GitHub Actions, and merges them when the build passes.
+- Each image passes [a smoke test](tests/smoke.php) on both platforms before it is published:
+  the extensions load, a gRPC call returns a status, protobuf round-trips a message.
+- A daily [Trivy](https://trivy.dev) scan reports fixable vulnerabilities of the published images
+  to the repository's code scanning alerts.
 
 ## Extensions
 
