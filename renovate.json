@@ -1,0 +1,35 @@
+{
+    "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+    "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+    "automerge": true,
+    "platformAutomerge": false,
+    "customDatasources": {
+        "pecl": {
+            "defaultRegistryUrlTemplate": "https://pecl.php.net/rest/r/{{packageName}}/stable.txt",
+            "format": "plain"
+        }
+    },
+    "customManagers": [
+        {
+            "customType": "regex",
+            "description": "Versions marked with a renovate comment in the Dockerfile",
+            "managerFilePatterns": ["/(^|/)Dockerfile$/"],
+            "matchStrings": [
+                "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+ARG \\w+=(?<currentValue>\\S+)"
+            ]
+        }
+    ],
+    "packageRules": [
+        {
+            "description": "The workflow picks the PHP base images and pins them by digest",
+            "matchDatasources": ["docker"],
+            "matchPackageNames": ["php", "docker.io/library/php", "public.ecr.aws/docker/library/php"],
+            "enabled": false
+        },
+        {
+            "description": "Give the actions and the installer time for a bad release to be pulled",
+            "matchDatasources": ["github-tags", "github-releases", "docker"],
+            "minimumReleaseAge": "3 days"
+        }
+    ]
+}
