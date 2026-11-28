@@ -42,6 +42,8 @@ RUN set -eux; \
                 mv /tmp/package.xml "/tmp/$pkg/"; \
                 grep -rlE '\b(XtOffsetOf|zval_dtor)\(' "/tmp/$pkg" \
                     | xargs -r sed -i -E 's/\bXtOffsetOf\(/offsetof(/g; s/\bzval_dtor\(/zval_ptr_dtor_nogc(/g'; \
+                # pecl checks the md5sum of every file listed in package.xml, and the patched files no longer match.
+                sed -i -E 's/ md5sum="[0-9a-f]+"//' "/tmp/$pkg/package.xml"; \
             done; \
             set -- "/tmp/grpc-${GRPC_VERSION}" "/tmp/protobuf-${PROTOBUF_VERSION}"; \
             ;; \
