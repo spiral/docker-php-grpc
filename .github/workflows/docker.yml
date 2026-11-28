@@ -12,11 +12,13 @@ on:
             - Dockerfile
             - .dockerignore
             - .github/workflows/docker.yml
+            - tests/**
     pull_request:
         paths:
             - Dockerfile
             - .dockerignore
             - .github/workflows/docker.yml
+            - tests/**
     schedule:
         - cron: "17 * * * *"
     workflow_dispatch:
@@ -146,6 +148,36 @@ jobs:
                   registry: ghcr.io
                   username: ${{ github.actor }}
                   password: ${{ secrets.GITHUB_TOKEN }}
+            # The images are tested before anything is pushed; the push steps below reuse the builder's layers.
+            - name: Load runtime
+              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+              with:
+                  context: .
+                  target: runtime
+                  build-args: PHP_IMAGE=${{ matrix.image.name }}@${{ matrix.image.digest }}
+                  load: true
+                  tags: php-grpc:runtime
+                  cache-from: type=gha,scope=${{ matrix.image.php }}-${{ matrix.image.flavor }}-${{ matrix.arch }}
+            - name: Load debug
+              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+              with:
+                  context: .
+                  target: debug
+                  build-args: PHP_IMAGE=${{ matrix.image.name }}@${{ matrix.image.digest }}
+                  load: true
+                  tags: php-grpc:debug
+                  cache-from: type=gha,scope=${{ matrix.image.php }}-${{ matrix.image.flavor }}-${{ matrix.arch }}
+            - name: Smoke test
+              shell: bash
+              env:
+                  FLAVOR: ${{ matrix.image.flavor }}
+              run: |
+                  set -euo pipefail
+                  for VARIANT in runtime debug; do
+                      echo "::group::$VARIANT"
+                      docker run --rm -v "$PWD/tests:/tests:ro" "php-grpc:$VARIANT" php /tests/smoke.php "$FLAVOR"
+                      echo "::endgroup::"
+                  done
             - id: runtime
               uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
               with:
