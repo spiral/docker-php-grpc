@@ -65,7 +65,8 @@ jobs:
                   EVENT: ${{ github.event_name }}
               run: |
                   set -euo pipefail
-                  PHP_MINORS=$(printf '%s\n' $PHP_IMAGES | cut -d: -f1)
+                  read -ra IMAGES <<< "$PHP_IMAGES"
+                  PHP_MINORS=$(printf '%s\n' "${IMAGES[@]}" | cut -d: -f1)
                   MINORS=${MINORS:-$PHP_MINORS}
                   # Retries cover transient registry errors.
                   inspect() {
@@ -80,13 +81,13 @@ jobs:
                   # Release candidates use the <minor>-rc-cli-trixie tags and do not match.
                   NEWEST=$(curl -fsSL --retry 3 "https://hub.docker.com/v2/repositories/library/php/tags?page_size=100&ordering=last_updated&name=-cli-trixie" \
                       | jq -r '.results[].name | capture("^(?<m>[0-9]+\\.[0-9]+)-cli-trixie$").m' | sort -V | tail -n1 || true)
-                  LATEST=$(printf '%s\n' $PHP_MINORS | sort -V | tail -n1)
+                  LATEST=$(sort -V <<< "$PHP_MINORS" | tail -n1)
                   if [ -n "$NEWEST" ] && [ "$NEWEST" != "$LATEST" ] && [ "$(printf '%s\n' "$NEWEST" "$LATEST" | sort -V | tail -n1)" = "$NEWEST" ]; then
                       echo "::warning::PHP $NEWEST has an official image but is not in PHP_IMAGES."
                   fi
                   : > images.json
                   for MINOR in $MINORS; do
-                      SOURCE=$(printf '%s\n' $PHP_IMAGES | sed -n "s/^${MINOR//./\\.}://p")
+                      SOURCE=$(printf '%s\n' "${IMAGES[@]}" | sed -n "s/^${MINOR//./\\.}://p")
                       for FLAVOR in nts zts; do
                           case "$SOURCE:$FLAVOR" in
                               alpine:nts) NAME="docker.io/library/php:$MINOR-cli-alpine" ;;
@@ -218,7 +219,7 @@ jobs:
                   # The schedule reads the <minor>-<flavor> tag, so it moves last: a failed run leaves it on the old base.
                   for VARIANT in debug runtime; do
                       SUFFIX=$([ "$VARIANT" = debug ] && echo -debug || true)
-                      mapfile -t SOURCES < <(ls "digests/$VARIANT" | sed "s|^|$IMAGE@sha256:|")
+                      mapfile -t SOURCES < <(find "digests/$VARIANT" -type f -printf "$IMAGE@sha256:%f\n")
                       if [ "${#SOURCES[@]}" -ne 2 ]; then
                           echo "::error::Expected 2 platform digests for $VARIANT, got ${#SOURCES[@]}."
                           exit 1

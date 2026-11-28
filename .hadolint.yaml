@@ -1,0 +1,6 @@
+ignored:
+    # The packages come from the base image's distribution, which the workflow follows by digest.
+    - DL3008
+    - DL3018
+    # Debian's dash has no pipefail; each pipe ends in a command that fails on empty input.
+    - DL4006
