@@ -23,8 +23,9 @@ $check = static function (string $name, callable $test) use (&$failures): void {
 $flavor = $argv[1] ?? '';
 
 $check('flavor matches the base image', static fn() => match ($flavor) {
+    // PHP_ZTS is an int up to PHP 8.3 and a bool since 8.4.
     'nts' => !PHP_ZTS,
-    'zts' => PHP_ZTS === 1,
+    'zts' => (bool) PHP_ZTS,
     default => "unknown flavor '$flavor'",
 });
 
