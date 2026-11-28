@@ -1,0 +1,236 @@
+# Builds ghcr.io/spiral/php-grpc for every PHP minor, NTS and ZTS, on native amd64 and arm64 runners.
+# The PHP minors and their distributions are listed in PHP_IMAGES; the run warns when Docker Hub has a newer minor.
+# A push to the default branch publishes all images. The schedule rebuilds only the images
+# whose official PHP image has changed since the last build; the base digest is kept
+# in the annotations of the <minor>-<flavor> tag.
+name: Docker
+
+on:
+    push:
+        branches: [ghcr]
+        paths:
+            - Dockerfile
+            - .dockerignore
+            - .github/workflows/docker.yml
+    pull_request:
+        paths:
+            - Dockerfile
+            - .dockerignore
+            - .github/workflows/docker.yml
+    schedule:
+        - cron: "17 * * * *"
+    workflow_dispatch:
+        inputs:
+            php:
+                description: "PHP minors to build, separated by spaces; empty builds all of PHP_IMAGES"
+                type: string
+                default: ""
+
+permissions:
+    contents: read
+
+concurrency:
+    group: docker-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+    IMAGE: ghcr.io/${{ github.repository_owner }}/php-grpc
+    # <minor>:<source> of the base images:
+    # alpine - the official php:<minor>-cli-alpine and php:<minor>-zts-alpine;
+    # rapira - ghcr.io/rapira-rs/php:<minor>-trixie-nts and -zts, Debian trixie with separate NTS and ZTS tags.
+    PHP_IMAGES: "8.2:alpine 8.3:alpine 8.4:alpine 8.5:alpine 8.6:rapira"
+    PUSH: ${{ github.event_name != 'pull_request' }}
+
+jobs:
+    resolve:
+        runs-on: ubuntu-26.04
+        timeout-minutes: 5
+        permissions:
+            contents: read
+            actions: write
+        outputs:
+            matrix: ${{ steps.base.outputs.matrix }}
+        steps:
+            # GitHub disables scheduled workflows after 60 days without repository activity.
+            - if: github.event_name == 'schedule'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+              run: gh workflow enable docker.yml
+            - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+            - id: base
+              shell: bash
+              env:
+                  MINORS: ${{ inputs.php }}
+                  EVENT: ${{ github.event_name }}
+              run: |
+                  set -euo pipefail
+                  PHP_MINORS=$(printf '%s\n' $PHP_IMAGES | cut -d: -f1)
+                  MINORS=${MINORS:-$PHP_MINORS}
+                  # Retries cover transient registry errors.
+                  inspect() {
+                      local i
+                      for i in 1 2 3 4 5; do
+                          docker buildx imagetools inspect "$@" && return
+                          sleep $((i * 5))
+                      done
+                      return 1
+                  }
+                  # A new minor is not built automatically: grpc, protobuf and Xdebug usually need a release for it first.
+                  # Release candidates use the <minor>-rc-cli-trixie tags and do not match.
+                  NEWEST=$(curl -fsSL --retry 3 "https://hub.docker.com/v2/repositories/library/php/tags?page_size=100&ordering=last_updated&name=-cli-trixie" \
+                      | jq -r '.results[].name | capture("^(?<m>[0-9]+\\.[0-9]+)-cli-trixie$").m' | sort -V | tail -n1 || true)
+                  LATEST=$(printf '%s\n' $PHP_MINORS | sort -V | tail -n1)
+                  if [ -n "$NEWEST" ] && [ "$NEWEST" != "$LATEST" ] && [ "$(printf '%s\n' "$NEWEST" "$LATEST" | sort -V | tail -n1)" = "$NEWEST" ]; then
+                      echo "::warning::PHP $NEWEST has an official image but is not in PHP_IMAGES."
+                  fi
+                  : > images.json
+                  for MINOR in $MINORS; do
+                      SOURCE=$(printf '%s\n' $PHP_IMAGES | sed -n "s/^${MINOR//./\\.}://p")
+                      for FLAVOR in nts zts; do
+                          case "$SOURCE:$FLAVOR" in
+                              alpine:nts) NAME="docker.io/library/php:$MINOR-cli-alpine" ;;
+                              alpine:zts) NAME="docker.io/library/php:$MINOR-zts-alpine" ;;
+                              rapira:*) NAME="ghcr.io/rapira-rs/php:$MINOR-trixie-$FLAVOR" ;;
+                              *)
+                                  echo "::error::PHP $MINOR has no known source in PHP_IMAGES."
+                                  exit 1
+                                  ;;
+                          esac
+                          # --raw reads only the index; the formatted output would fetch the manifest of every platform.
+                          inspect --raw "$NAME" > index.json
+                          DIGEST="sha256:$(sha256sum index.json | cut -d' ' -f1)"
+                          if [ "$EVENT" = schedule ]; then
+                              HAVE=$(docker buildx imagetools inspect --raw "$IMAGE:$MINOR-$FLAVOR" 2>/dev/null \
+                                  | jq -r '.annotations["org.opencontainers.image.base.digest"] // empty' || true)
+                              if [ "$HAVE" = "$DIGEST" ]; then
+                                  echo "PHP $MINOR $FLAVOR: $IMAGE:$MINOR-$FLAVOR is built on $DIGEST, skip"
+                                  continue
+                              fi
+                          fi
+                          AMD64=$(jq -er '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest' index.json)
+                          VERSION=$(inspect "$NAME@$AMD64" --format '{{json .Image}}' \
+                              | jq -er '.config.Env[] | select(startswith("PHP_VERSION=")) | ltrimstr("PHP_VERSION=")')
+                          jq -cn --arg php "$MINOR" --arg flavor "$FLAVOR" --arg version "$VERSION" --arg name "$NAME" --arg digest "$DIGEST" \
+                              '{php: $php, flavor: $flavor, version: $version, name: $name, digest: $digest}' >> images.json
+                      done
+                  done
+                  jq -s . images.json
+                  echo "matrix=$(jq -cs . images.json)" >> "$GITHUB_OUTPUT"
+
+    build:
+        needs: resolve
+        if: needs.resolve.outputs.matrix != '[]'
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 45
+        permissions:
+            contents: read
+            packages: write
+        strategy:
+            fail-fast: false
+            matrix:
+                image: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+                arch: [amd64, arm64]
+                include:
+                    - { arch: amd64, runner: ubuntu-26.04 }
+                    - { arch: arm64, runner: ubuntu-26.04-arm }
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+            - if: env.PUSH == 'true'
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+            - id: runtime
+              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+              with:
+                  context: .
+                  target: runtime
+                  build-args: PHP_IMAGE=${{ matrix.image.name }}@${{ matrix.image.digest }}
+                  outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ env.PUSH }}
+                  cache-from: type=gha,scope=${{ matrix.image.php }}-${{ matrix.image.flavor }}-${{ matrix.arch }}
+                  cache-to: type=gha,mode=max,scope=${{ matrix.image.php }}-${{ matrix.image.flavor }}-${{ matrix.arch }}
+            # The debug stage extends runtime, so this build reuses its layers.
+            - id: debug
+              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+              with:
+                  context: .
+                  target: debug
+                  build-args: PHP_IMAGE=${{ matrix.image.name }}@${{ matrix.image.digest }}
+                  outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ env.PUSH }}
+                  cache-from: type=gha,scope=${{ matrix.image.php }}-${{ matrix.image.flavor }}-${{ matrix.arch }}
+                  cache-to: type=gha,mode=max,scope=${{ matrix.image.php }}-${{ matrix.image.flavor }}-${{ matrix.arch }}
+            - if: env.PUSH == 'true'
+              shell: bash
+              env:
+                  RUNTIME: ${{ steps.runtime.outputs.digest }}
+                  DEBUG: ${{ steps.debug.outputs.digest }}
+              run: |
+                  set -euo pipefail
+                  mkdir -p digests/runtime digests/debug
+                  touch "digests/runtime/${RUNTIME#sha256:}" "digests/debug/${DEBUG#sha256:}"
+            - if: env.PUSH == 'true'
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: digests-${{ matrix.image.php }}-${{ matrix.image.flavor }}-${{ matrix.arch }}
+                  path: digests
+                  if-no-files-found: error
+                  retention-days: 1
+
+    merge:
+        needs: [resolve, build]
+        # A failed platform build fails only its own minor: the digest count check below catches it.
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.resolve.result == 'success' && needs.resolve.outputs.matrix != '[]' }}
+        runs-on: ubuntu-26.04
+        timeout-minutes: 15
+        permissions:
+            contents: read
+            packages: write
+        strategy:
+            fail-fast: false
+            matrix:
+                image: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+        steps:
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  pattern: digests-${{ matrix.image.php }}-${{ matrix.image.flavor }}-*
+                  path: digests
+                  merge-multiple: true
+            - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+            - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+            - shell: bash
+              env:
+                  PHP: ${{ matrix.image.php }}
+                  FLAVOR: ${{ matrix.image.flavor }}
+                  VERSION: ${{ matrix.image.version }}
+                  BASE_NAME: ${{ matrix.image.name }}
+                  BASE_DIGEST: ${{ matrix.image.digest }}
+              run: |
+                  set -euo pipefail
+                  # The schedule reads the <minor>-<flavor> tag, so it moves last: a failed run leaves it on the old base.
+                  for VARIANT in debug runtime; do
+                      SUFFIX=$([ "$VARIANT" = debug ] && echo -debug || true)
+                      mapfile -t SOURCES < <(ls "digests/$VARIANT" | sed "s|^|$IMAGE@sha256:|")
+                      if [ "${#SOURCES[@]}" -ne 2 ]; then
+                          echo "::error::Expected 2 platform digests for $VARIANT, got ${#SOURCES[@]}."
+                          exit 1
+                      fi
+                      TAGS=(-t "$IMAGE:$PHP-$FLAVOR$SUFFIX" -t "$IMAGE:$VERSION-$FLAVOR$SUFFIX")
+                      # NTS is the default: the tags without a flavor point to it.
+                      if [ "$FLAVOR" = nts ]; then
+                          TAGS+=(-t "$IMAGE:$PHP$SUFFIX" -t "$IMAGE:$VERSION$SUFFIX")
+                      fi
+                      docker buildx imagetools create "${TAGS[@]}" \
+                          --annotation "index:org.opencontainers.image.base.name=$BASE_NAME" \
+                          --annotation "index:org.opencontainers.image.base.digest=$BASE_DIGEST" \
+                          "${SOURCES[@]}"
+                      docker buildx imagetools inspect "$IMAGE:$PHP-$FLAVOR$SUFFIX"
+                  done

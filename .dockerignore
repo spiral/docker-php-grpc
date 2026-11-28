@@ -1,0 +1,2 @@
+# The Dockerfile copies nothing from the repository, so the build context stays empty.
+*
