@@ -1,0 +1,57 @@
+# Scans the published runtime images for known vulnerabilities and reports them to code scanning.
+# The image list follows PHP_IMAGES in docker.yml, so a new minor is scanned without editing this file.
+name: Scan
+
+on:
+    schedule:
+        - cron: "41 5 * * *"
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    resolve:
+        runs-on: ubuntu-26.04
+        timeout-minutes: 5
+        outputs:
+            minors: ${{ steps.minors.outputs.minors }}
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - id: minors
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  IMAGES=$(sed -n 's/^ *PHP_IMAGES: *"\(.*\)"/\1/p' .github/workflows/docker.yml)
+                  [ -n "$IMAGES" ] || { echo "::error::PHP_IMAGES not found in docker.yml."; exit 1; }
+                  read -ra IMAGES <<< "$IMAGES"
+                  echo "minors=$(printf '%s\n' "${IMAGES[@]}" | cut -d: -f1 | jq -Rcs 'split("\n") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
+
+    scan:
+        needs: resolve
+        runs-on: ubuntu-26.04
+        timeout-minutes: 15
+        permissions:
+            contents: read
+            security-events: write
+        strategy:
+            fail-fast: false
+            matrix:
+                php: ${{ fromJSON(needs.resolve.outputs.minors) }}
+                flavor: [nts, zts]
+        env:
+            TAG: ${{ matrix.php }}-${{ matrix.flavor }}
+        steps:
+            - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+              with:
+                  image-ref: ghcr.io/${{ github.repository_owner }}/php-grpc:${{ env.TAG }}
+                  scanners: vuln
+                  ignore-unfixed: true
+                  format: sarif
+                  output: trivy.sarif
+            - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+              with:
+                  sarif_file: trivy.sarif
+                  category: php-grpc-${{ env.TAG }}
