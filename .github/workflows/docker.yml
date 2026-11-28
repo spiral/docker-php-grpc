@@ -267,3 +267,47 @@ jobs:
                           "${SOURCES[@]}"
                       docker buildx imagetools inspect "$IMAGE:$PHP-$FLAVOR$SUFFIX"
                   done
+
+    # Shields.io cannot read ghcr.io tags, so the README badges read JSON files from the badges branch.
+    badges:
+        needs: [resolve, merge]
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.resolve.result == 'success' && needs.resolve.outputs.matrix != '[]' }}
+        runs-on: ubuntu-26.04
+        timeout-minutes: 5
+        permissions:
+            contents: write
+        steps:
+            - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+            - shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  REPOSITORY: ${{ github.repository }}
+              run: |
+                  set -euo pipefail
+                  git init -q -b badges badges
+                  cd badges
+                  git remote add origin "https://github.com/$REPOSITORY.git"
+                  if git ls-remote --exit-code --heads origin badges > /dev/null; then
+                      git fetch -q --depth=1 origin badges
+                      git reset -q --hard FETCH_HEAD
+                  fi
+                  read -ra IMAGES <<< "$PHP_IMAGES"
+                  for MINOR in $(printf '%s\n' "${IMAGES[@]}" | cut -d: -f1); do
+                      # A minor that has never been published keeps no badge file.
+                      AMD64=$(docker buildx imagetools inspect --raw "$IMAGE:$MINOR" 2>/dev/null \
+                          | jq -r '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest' || true)
+                      [ -n "$AMD64" ] || continue
+                      VERSION=$(docker buildx imagetools inspect "$IMAGE@$AMD64" --format '{{json .Image}}' \
+                          | jq -er '.config.Env[] | select(startswith("PHP_VERSION=")) | ltrimstr("PHP_VERSION=")')
+                      jq -n --arg label "php-grpc:$MINOR" --arg message "$VERSION" \
+                          '{schemaVersion: 1, label: $label, message: $message, color: "777bb4", namedLogo: "php", logoColor: "white"}' > "$MINOR.json"
+                  done
+                  git add -A
+                  if git diff --cached --quiet; then
+                      echo "The badges are up to date."
+                      exit 0
+                  fi
+                  git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                      commit -q -m "Update the PHP version badges"
+                  git -c http.extraHeader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+                      push -q origin HEAD:badges
