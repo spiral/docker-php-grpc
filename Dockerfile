@@ -32,7 +32,7 @@ FROM ${PHP_IMAGE} AS runtime
 # renovate: datasource=custom.pecl depName=grpc
 ARG GRPC_VERSION=1.86.0
 # renovate: datasource=custom.pecl depName=protobuf
-ARG PROTOBUF_VERSION=5.36.2
+ARG PROTOBUF_VERSION=5.37.0
 
 LABEL org.opencontainers.image.title="PHP gRPC" \
       org.opencontainers.image.description="PHP CLI with the grpc and protobuf extensions" \
