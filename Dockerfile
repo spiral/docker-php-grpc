@@ -30,7 +30,7 @@ FROM ${PHP_IMAGE} AS runtime
 
 # Renovate updates the versions marked with a "renovate:" comment.
 # renovate: datasource=custom.pecl depName=grpc
-ARG GRPC_VERSION=1.86.0
+ARG GRPC_VERSION=1.86.1
 # renovate: datasource=custom.pecl depName=protobuf
 ARG PROTOBUF_VERSION=5.37.0
 
