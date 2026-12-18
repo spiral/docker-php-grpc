@@ -26,6 +26,11 @@ for pkg in "$@"; do
 done
 EOF
 
+# The PHP 8.6 image has no PEAR, and pecl.php.net's CDN may serve an empty install-pear-nozlib.phar with 200 OK.
+# The checksum makes a bad download fail the build.
+ADD --checksum=sha256:a71349da29f1a6e3f0792695b167e582375a93c70c0e9d35e7c4675697c5f039 \
+    https://raw.githubusercontent.com/pear/pearweb_phars/v1.10.26/install-pear-nozlib.phar /install-pear.phar
+
 FROM ${PHP_IMAGE} AS runtime
 
 # Renovate updates the versions marked with a "renovate:" comment.
@@ -47,6 +52,7 @@ COPY --from=ghcr.io/mlocati/php-extension-installer:2.13.4 /usr/bin/install-php-
 # install-php-extensions removes the build dependencies it adds and keeps the runtime libraries.
 # It skips the extensions the base image already has: mbstring is built in up to PHP 8.5 and missing in 8.6.
 RUN --mount=type=bind,from=tools,source=/pecl-fetch,target=/usr/local/bin/pecl-fetch \
+    --mount=type=bind,from=tools,source=/install-pear.phar,target=/tmp/install-pear.phar \
     set -eux; \
     if command -v apk > /dev/null; then \
         apk add --no-cache bash icu-data-full openssh-client; \
@@ -54,6 +60,12 @@ RUN --mount=type=bind,from=tools,source=/pecl-fetch,target=/usr/local/bin/pecl-f
         apt-get update; \
         apt-get install -y --no-install-recommends openssh-client; \
         rm -rf /var/lib/apt/lists/*; \
+    fi; \
+    # install-php-extensions would download the phar from pear.php.net; the same command runs on the pinned copy.
+    if ! command -v pecl > /dev/null; then \
+        php -n -dshort_open_tag=0 -dopen_basedir= -derror_reporting=1803 -dmemory_limit=-1 /tmp/install-pear.phar \
+            -d "$(php-config --prefix)/lib/php" -b "$(php-config --prefix)/bin"; \
+        pecl version; \
     fi; \
     pecl-fetch "grpc-${GRPC_VERSION}" "protobuf-${PROTOBUF_VERSION}"; \
     case "$PHP_VERSION" in \
